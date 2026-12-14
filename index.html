@@ -77,6 +77,7 @@ audio{width:100%;margin-top:8px}
   <div id="modo">&nbsp;</div>
   <div id="conf" class="mu">Toque em “Ouvir” quando começarem a cantar</div>
   <div id="meter"><i></i></div>
+  <button id="trocar" style="width:100%;margin-bottom:8px" hidden></button>
   <div class="row">
     <button id="ouvir" class="pri">🎤 Ouvir</button>
     <button id="travar">🔓 Travar tom</button>
@@ -126,6 +127,7 @@ audio{width:100%;margin-top:8px}
   </div>
   <label class="mu"><input type="checkbox" id="midiTom"> Usar também o que eu toco para descobrir o tom</label>
 </section>
+<p class="mu" style="text-align:center">Versão 2</p>
 
 <script>
 "use strict";
@@ -166,10 +168,30 @@ function correl(a,b){
   for(let i=0;i<12;i++){const x=a[i]-ma,y=b[i]-mb;n+=x*y;da+=x*x;db+=y*y}
   return da&&db?n/Math.sqrt(da*db):0;
 }
+/* Maior e menor relativos têm as mesmas notas. Para separar:
+   onde as frases terminam, o baixo da banda, a sensível do menor e uma leve preferência pelo maior. */
+let finais=new Array(12).fill(0), baixos=new Array(12).fill(0);
 function ranking(h){
-  const r=[];
-  for(let m=0;m<2;m++)for(let t=0;t<12;t++)r.push({t,m,s:correl(h.map((_,i)=>h[(i+t)%12]),PERF[m])});
+  const r=[], soma=a=>a.reduce((x,y)=>x+y,0), sh=soma(h)||1, sf=soma(finais), sb=soma(baixos);
+  for(let m=0;m<2;m++)for(let t=0;t<12;t++){
+    let s=correl(h.map((_,i)=>h[(i+t)%12]),PERF[m]);
+    if(sf)s+=0.3*(finais[t]/sf)*Math.min(sf/3,1);
+    if(sb)s+=0.15*(baixos[t]/sb)*Math.min(sb/30,1);
+    if(m===0)s+=0.06;
+    else s+=h[(t+11)%12]/sh>0.04&&h[(t+11)%12]>h[(t+10)%12]*0.6?0.05:-0.03;   // sensível (ex.: Sol♯ em Lá menor)
+    r.push({t,m,s});
+  }
   return r.sort((a,b)=>b.s-a.s);
+}
+let ultPc=-1, rep_=0, firme=-1, silencio=0;
+function frase(pc){          // pc = nota cantada, ou null no silêncio
+  if(travado)return;
+  if(pc===null){
+    if(++silencio===5&&firme>=0){finais=finais.map(v=>v*0.93);finais[firme]+=1;firme=-1;ultPc=-1}
+    return;
+  }
+  silencio=0; rep_=pc===ultPc?rep_+1:1; ultPc=pc;
+  if(rep_>=4)firme=pc;      // só conta nota sustentada
 }
 /* ---------- ALTURA DA VOZ (McLeod) ---------- */
 function altura(buf,sr){
@@ -230,7 +252,10 @@ function campo(){
   return notas.map((n,i)=>({cifra:bonito(n+q[i]),pt:nomePt(n),pc:pcDe(n),q:q[i],
     notas:[0,2,4,...(sete?[6]:[])].map(k=>notas[(i+k)%7])}));
 }
+const relativo=()=>({t:(tom.t+(tom.m?3:9))%12,m:1-tom.m});
 function desenhar(){
+  $('trocar').hidden=!tom||document.body.classList.contains('treino');
+  if(tom){const r=relativo();$('trocar').textContent='⇄ Trocar para '+rotulo(r.t,r.m)}
   if(tom){const n=TON[tom.m][tom.t];$('tom').textContent=nomePt(n);$('modo').textContent=(tom.m?'menor':'maior')+'  ('+bonito(n+(tom.m?'m':''))+')'}
   else{$('tom').textContent='—';$('modo').innerHTML='&nbsp;'}
   const c=campo(), g=$('graus'); g.replaceChildren();
@@ -263,18 +288,23 @@ function quadro(){
   if($('fonte').value==='voz'){
     const b=new Float32Array(an.fftSize); an.getFloatTimeDomainData(b);
     const f=altura(b,ctx.sampleRate);
-    if(f){const pc=((Math.round(69+12*Math.log2(f/440))%12)+12)%12;$('nota').textContent='Nota ouvida: '+nomePt(TON[0][pc]);somar(pc,1)}
+    if(f){const pc=((Math.round(69+12*Math.log2(f/440))%12)+12)%12;$('nota').textContent='Nota ouvida: '+nomePt(TON[0][pc]);somar(pc,1);frase(pc)}
+    else frase(null);
   }else{
     const d=new Float32Array(an.frequencyBinCount); an.getFloatFrequencyData(d);
     const passo=ctx.sampleRate/an.fftSize, c=new Array(12).fill(0);
     let topo=-200; for(let i=Math.ceil(65/passo);i<2000/passo;i++)topo=Math.max(topo,d[i]);
     if(topo<-65)return;
+    let grave=-1;
     for(let i=Math.ceil(65/passo);i<2000/passo;i++){
       if(d[i]<topo-30||d[i]<d[i-1]||d[i]<d[i+1])continue;
       const dn=d[i-1]-2*d[i]+d[i+1], f=(i+(dn?0.5*(d[i-1]-d[i+1])/dn:0))*passo;
-      c[((Math.round(69+12*Math.log2(f/440))%12)+12)%12]+=10**(d[i]/40);
+      const pc=((Math.round(69+12*Math.log2(f/440))%12)+12)%12;
+      if(grave<0&&f<260&&d[i]>topo-18)grave=pc;
+      c[pc]+=10**(d[i]/40);
     }
     const s=c.reduce((a,b)=>a+b);
+    if(grave>=0&&!travado){baixos=baixos.map(v=>v*0.995);baixos[grave]+=1}
     if(s){c.forEach((v,pc)=>somar(pc,v/s));$('nota').textContent='Nota mais forte: '+nomePt(TON[0][c.indexOf(Math.max(...c))])}
   }
   avaliar();
@@ -296,7 +326,8 @@ $('ouvir').onclick=async()=>{
   abrindo=false;
 };
 $('travar').onclick=()=>{if(!tom)return;travado=!travado;botaoTravar()};
-$('limpar').onclick=()=>{hist.fill(0);amostras=0;tom=null;travado=false;cand=null;ultAlt='';seq=[];$('alts').replaceChildren();$('meter').firstChild.style.width='0';$('conf').textContent='Pronto para a próxima música';$('cad').textContent='';botaoTravar();desenhar()};
+$('limpar').onclick=()=>{finais.fill(0);baixos.fill(0);firme=ultPc=-1;silencio=0;hist.fill(0);amostras=0;tom=null;travado=false;cand=null;ultAlt='';seq=[];$('alts').replaceChildren();$('meter').firstChild.style.width='0';$('conf').textContent='Pronto para a próxima música';$('cad').textContent='';botaoTravar();desenhar()};
+$('trocar').onclick=()=>{const r=relativo();fixar(r.t,r.m)};
 $('tetra').onclick=()=>{sete=!sete;$('tetra').classList.toggle('on',sete);desenhar()};
 TON[0].forEach((n,i)=>$('selT').add(new Option(nomePt(n),i)));
 const nomesSel=()=>[...$('selT').options].forEach((o,i)=>o.text=nomePt(TON[+$('selM').value][i]));
